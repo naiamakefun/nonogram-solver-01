@@ -1,8 +1,12 @@
-// Nonogram solver, written from scratch in this session.
-// Exact line solving by forward/backward DP over placements, to a fixed
-// point, then deterministic backtracking: branch over a whole line's
-// placements (single-cell branching as fallback). No clock, no randomness:
-// every budget is a work counter, so two runs write identical bytes.
+// Nonogram solver. v1 (this session's builder) wrote the exact line
+// solver and DFS from scratch; v2 (a later session of the same entry)
+// iterates on it: iterated cell probing to a fixed point sits between
+// propagation and the DFS (placement-level probing was tried and removed:
+// 0 eliminations — see REPORT-nonogram-01-v2.md). Exact line solving by
+// forward/backward DP over placements, to a fixed point, then
+// deterministic backtracking: branch over a whole line's placements
+// (single-cell branching as fallback). No clock, no randomness: every
+// budget is a work counter, so two runs write identical bytes.
 // One file, no dependencies, plain JavaScript in main.ts (Node 22).
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -218,6 +222,52 @@ function solveInstance(puzzle, nodeBudget) {
     return true;
   }
 
+  // Snapshot/restore for probing trials (grid + unknown count; the
+  // propagation queue is empty or cleared alongside).
+  function snapshot() { return { g: grid.slice(), u: unknown }; }
+  function restore(s) { grid.set(s.g); unknown = s.u; q.length = 0; inQ.fill(0); }
+
+  // Trial: set one cell and propagate. Returns false on contradiction.
+  // The grid is restored before returning.
+  function trialValue(y, x, v) {
+    const s = snapshot();
+    grid[y * w + x] = v; unknown--;
+    seedCell(y, x);
+    const ok = propagate();
+    restore(s);
+    return ok;
+  }
+
+  // v2: cell probing to a fixed point. For every unknown cell, try both
+  // values with full propagation; a contradiction in one direction fixes
+  // the cell to the other value. Passes repeat until a pass fixes nothing.
+  // Bounded by a trial counter, never the clock.
+  function probeCells(trialBudget) {
+    let trials = 0, totalFixed = 0;
+    for (;;) {
+      let fixedThisPass = 0;
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          if (grid[y * w + x] !== -1) continue;
+          if (trials + 2 > trialBudget) return { fixed: totalFixed, exhausted: true };
+          trials += 2;
+          if (!trialValue(y, x, 1)) {
+            grid[y * w + x] = 0; unknown--; totalFixed++; fixedThisPass++;
+            seedCell(y, x);
+            if (!propagate()) return { fixed: totalFixed, contradiction: true };
+            continue;
+          }
+          if (!trialValue(y, x, 0)) {
+            grid[y * w + x] = 1; unknown--; totalFixed++; fixedThisPass++;
+            seedCell(y, x);
+            if (!propagate()) return { fixed: totalFixed, contradiction: true };
+          }
+        }
+      }
+      if (fixedThisPass === 0) return { fixed: totalFixed, exhausted: false };
+    }
+  }
+
   function lineUnknowns(isRow, idx) {
     let n = 0;
     if (isRow) for (let x = 0; x < w; x++) if (grid[idx * w + x] === -1) n++;
@@ -340,11 +390,21 @@ function solveInstance(puzzle, nodeBudget) {
   seedAll();
   if (!propagate()) return { grid: new Int8Array(w * h).fill(0), solved: false, nodes: 0 };
   const fallback = grid.slice();
+  // v2 probing phase, bounded by a trial counter (never the clock): cell
+  // probing to a fixed point. (Placement-level probing was implemented,
+  // measured, and removed: it eliminated 0 placements on every unsolved
+  // practice instance — each big-tier line holds >5000 placements — so it
+  // cost time and bytes and bought nothing.) The fallback is the
+  // post-probing grid: sound, and strictly more determined than the
+  // pre-probing one.
+  const cellProbe = probeCells(60000);
+  if (cellProbe.contradiction) return { grid: fallback, solved: false, nodes: 0 };
+  const postProbe = grid.slice();
   const budget = { nodes: nodeBudget };
   const ok = search(budget);
   const used = nodeBudget - budget.nodes;
   if (ok && verifyGrid(puzzle, grid)) return { grid, solved: true, nodes: used };
-  return { grid: fallback, solved: false, nodes: used };
+  return { grid: postProbe, solved: false, nodes: used };
 }
 
 function gridText(puzzle, grid) {
