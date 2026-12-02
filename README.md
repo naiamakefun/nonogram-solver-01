@@ -15,6 +15,9 @@ and writes a grid satisfying every row and column clue to
 - Exact line solving: for each row and column, a forward/backward DP
   over placements computes every cell forced by the clue, to a fixed
   point over the whole grid.
+- Iterated cell probing: every unknown cell is tried both ways with
+  full propagation; a contradiction in one direction fixes the cell to
+  the other value. Passes repeat to a fixed point before search.
 - Deterministic backtracking search: branch over a whole line's
   placements (single-cell branching as fallback), with propagation
   after every guess. All budgets are work counters, never the clock,
